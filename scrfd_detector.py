@@ -1,13 +1,9 @@
 import os.path as osp
-
 import cv2
 import numpy as np
 import onnxruntime
-from config import (
-    AVERAGE_FACE_WIDTH_CM,
-    CAMERA_FOCAL_LENGTH,
-)
 
+import config as conf
 
 def distance2bbox(points, distance, max_shape=None):
     """Decode distance prediction to bounding box."""
@@ -15,13 +11,13 @@ def distance2bbox(points, distance, max_shape=None):
     y1 = points[:, 1] - distance[:, 1]
     x2 = points[:, 0] + distance[:, 2]
     y2 = points[:, 1] + distance[:, 3]
+    
     if max_shape is not None:
         x1 = np.clip(x1, 0, max_shape[1])
         y1 = np.clip(y1, 0, max_shape[0])
         x2 = np.clip(x2, 0, max_shape[1])
         y2 = np.clip(y2, 0, max_shape[0])
     return np.stack([x1, y1, x2, y2], axis=-1)
-
 
 def distance2kps(points, distance, max_shape=None):
     """Decode distance prediction to keypoints."""
@@ -36,19 +32,23 @@ def distance2kps(points, distance, max_shape=None):
         preds.append(py)
     return np.stack(preds, axis=-1)
 
-
 class SCRFD:
     def __init__(self, model_file=None, session=None):
-        self.model_file = model_file
+        # Dynamically load the absolute path from our centralized config
+        if model_file is None:
+            self.model_file = str(conf.SCRFD_MODEL)
+        else:
+            self.model_file = str(model_file)
+            
         self.session = session
         if self.session is None:
-            assert self.model_file is not None
-            assert osp.exists(self.model_file)
+            assert osp.exists(self.model_file), f"Model file not found: {self.model_file}"
             # Explicitly set CPU execution provider to prevent runtime fallback issues
             self.session = onnxruntime.InferenceSession(
                 self.model_file,
                 providers=["CPUExecutionProvider"]
             )
+            
         self.center_cache = {}
         self.nms_thresh = 0.4
         self._init_vars()
@@ -60,6 +60,7 @@ class SCRFD:
             self.input_size = None
         else:
             self.input_size = tuple(input_shape[2:4][::-1])
+            
         input_name = input_cfg.name
         outputs = self.session.get_outputs()
 
@@ -71,6 +72,7 @@ class SCRFD:
         output_names = []
         for o in outputs:
             output_names.append(o.name)
+            
         self.input_name = input_name
         self.output_names = output_names
 
@@ -88,6 +90,7 @@ class SCRFD:
         scores_list = []
         bboxes_list = []
         kpss_list = []
+        
         input_size = tuple(img.shape[0:2][::-1])
         blob = cv2.dnn.blobFromImage(img, 1.0/128, input_size, (127.5, 127.5, 127.5), swapRB=True)
         net_outs = self.session.run(self.output_names, {self.input_name : blob})
@@ -95,6 +98,7 @@ class SCRFD:
         input_height = blob.shape[2]
         input_width = blob.shape[3]
         fmc = self.fmc
+        
         for idx, stride in enumerate(self._feat_stride_fpn):
             if self.batched:
                 scores = net_outs[idx][0]
@@ -112,13 +116,14 @@ class SCRFD:
             height = input_height // stride
             width = input_width // stride
             key = (height, width, stride)
+            
             if key in self.center_cache:
                 anchor_centers = self.center_cache[key]
             else:
                 anchor_centers = np.stack(np.mgrid[:height, :width][::-1], axis=-1).astype(np.float32)
-                anchor_centers = (anchor_centers * stride).reshape( (-1, 2) )
+                anchor_centers = (anchor_centers * stride).reshape((-1, 2))
                 if self._num_anchors > 1:
-                    anchor_centers = np.stack([anchor_centers]*self._num_anchors, axis=1).reshape( (-1,2) )
+                    anchor_centers = np.stack([anchor_centers]*self._num_anchors, axis=1).reshape((-1,2))
                 if len(self.center_cache) < 100:
                     self.center_cache[key] = anchor_centers
 
@@ -126,13 +131,16 @@ class SCRFD:
             bboxes = distance2bbox(anchor_centers, bbox_preds)
             pos_scores = scores[pos_inds]
             pos_bboxes = bboxes[pos_inds]
+            
             scores_list.append(pos_scores)
             bboxes_list.append(pos_bboxes)
+            
             if self.use_kps:
                 kpss = distance2kps(anchor_centers, kps_preds)
-                kpss = kpss.reshape( (kpss.shape[0], -1, 2) )
+                kpss = kpss.reshape((kpss.shape[0], -1, 2))
                 pos_kpss = kpss[pos_inds]
                 kpss_list.append(pos_kpss)
+                
         return scores_list, bboxes_list, kpss_list
 
     def detect(self, img, thresh=0.5, input_size=None):
@@ -141,15 +149,18 @@ class SCRFD:
 
         im_ratio = float(img.shape[0]) / img.shape[1]
         model_ratio = float(input_size[1]) / input_size[0]
+        
         if im_ratio > model_ratio:
             new_height = input_size[1]
             new_width = int(new_height / im_ratio)
         else:
             new_width = input_size[0]
             new_height = int(new_width * im_ratio)
+            
         det_scale = float(new_height) / img.shape[0]
         resized_img = cv2.resize(img, (new_width, new_height))
-        det_img = np.zeros( (input_size[1], input_size[0], 3), dtype=np.uint8 )
+        
+        det_img = np.zeros((input_size[1], input_size[0], 3), dtype=np.uint8)
         det_img[:new_height, :new_width, :] = resized_img
 
         scores_list, bboxes_list, kpss_list = self.forward(det_img, thresh)
@@ -157,18 +168,24 @@ class SCRFD:
         scores = np.vstack(scores_list)
         scores_ravel = scores.ravel()
         order = scores_ravel.argsort()[::-1]
+        
         bboxes = np.vstack(bboxes_list) / det_scale
         if self.use_kps:
             kpss = np.vstack(kpss_list) / det_scale
+            
         pre_det = np.hstack((bboxes, scores)).astype(np.float32, copy=False)
         pre_det = pre_det[order, :]
         keep = self.nms(pre_det)
         det = pre_det[keep, :]
+        
         if self.use_kps:
             kpss = kpss[order, :, :]
             kpss = kpss[keep, :, :]
         else:
             kpss = None
+
+        min_face_size = getattr(conf, "MIN_FACE_SIZE", 35)
+        max_faces = getattr(conf, "MAX_FACES", 5)
 
         faces = []
         for i in range(det.shape[0]):
@@ -177,16 +194,16 @@ class SCRFD:
             height = y2 - y1
             
             # Skip tiny detections (usually far-background objects or false positives)
-            if width < 35 or height < 35:
+            if width < min_face_size or height < min_face_size:
                 continue
 
             area = width * height
             cx = (x1 + x2) / 2
             cy = (y1 + y2) / 2
 
-            # Geometric mean calculation for stable distance estimation during head rotations
+            # Geometric mean calculation for stable distance estimation
             face_size = np.sqrt(width * height)
-            distance = (CAMERA_FOCAL_LENGTH * AVERAGE_FACE_WIDTH_CM) / (face_size + 1e-6)
+            distance = (conf.CAMERA_FOCAL_LENGTH * conf.KNOWN_FACE_WIDTH_CM) / (face_size + 1e-6)
 
             faces.append({
                 "id": i,
@@ -198,11 +215,17 @@ class SCRFD:
                 "area": int(area),
                 "aspect_ratio": float(width / (height + 1e-6)),
                 "confidence": float(score),
-                "raw_score": float(score), # Added raw score
-                "quality": float(score * np.sqrt(area) / 100.0), # Calculated quality metric
+                "raw_score": float(score),
+                "quality": float(score * np.sqrt(area) / 100.0),
                 "distance": float(distance),
                 "keypoints": kpss[i] if kpss is not None else None
             })
+
+        # Detections here are already sorted by descending score (NMS was run
+        # on score-sorted boxes). Cap to a sane cabin occupancy to avoid
+        # wasting downstream compute/tracker slots on low-confidence noise.
+        if len(faces) > max_faces:
+            faces = faces[:max_faces]
 
         return faces
 
@@ -221,6 +244,7 @@ class SCRFD:
         while order.size > 0:
             i = order[0]
             keep.append(i)
+            
             xx1 = np.maximum(x1[i], x1[order[1:]])
             yy1 = np.maximum(y1[i], y1[order[1:]])
             xx2 = np.minimum(x2[i], x2[order[1:]])
