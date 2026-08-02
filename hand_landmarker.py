@@ -1,10 +1,11 @@
 import time
+
+import config as conf
 import mediapipe as mp
 import numpy as np
 from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
 
-import config as conf
 
 class HandTracker:
     def __init__(self, model_path=None, max_hands=None):

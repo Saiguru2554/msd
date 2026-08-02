@@ -1,10 +1,10 @@
 import math
 import time
 from collections import deque
-import numpy as np
-import cv2
 
 import config as conf
+import cv2
+import numpy as np
 
 # 3D Model Points for solvePnP moved outside class to avoid recreation overhead
 MODEL_POINTS = np.array([
@@ -35,10 +35,30 @@ class OccupantManager:
 
         self.camera_matrix = None
         self.dist_coeffs = np.zeros((4, 1))
-        
+        self.events = []
         self.frame_number = 0
+        self.prev_geometry = {
+            "ear": 0.0,
+            "mar": 0.0,
+            "yaw": 0.0,
+            "pitch": 0.0,
+            "roll": 0.0,
+
+            "raw_ear": 0.0,
+            "raw_mar": 0.0,
+            "raw_yaw": 0.0,
+            "raw_pitch": 0.0,
+            "raw_roll": 0.0,
+
+            "gaze": "CENTER",
+            "quality": 0.0,
+            "head_pose_valid": False,
+
+            "rvec": None,
+            "tvec": None,
+        }
         
-        self._reset_calibration()
+        
 
 
     def _get_default_state(self, faces, hands, phones):
@@ -60,7 +80,7 @@ class OccupantManager:
             "driver_score": 0.0,
 
             "occupant_count": len(faces) if faces is not None else 0,
-            "passenger_count": len(faces) if faces is not None else 0,
+            "passenger_count": max(0, len(faces) - 1) if faces is not None else 0,
             "passengers": faces if faces is not None else [],
 
             "driver_hands": [],
@@ -78,31 +98,38 @@ class OccupantManager:
             "passenger_phones": [],
             "phone_count": len(phones) if phones is not None else 0,
 
-            # Safe unpacking using copy to prevent reference mutation
-            **self.prev_geometry.copy(),
-            
-            "delta_ear": 0.0, "delta_mar": 0.0, "delta_yaw": 0.0, "delta_pitch": 0.0, "delta_roll": 0.0,
-
-            "baselines": self.baselines.copy(),
-            "is_calibrated": False,
-            "calib_status": self.calib_status,
-            
-            # --- FIXED: Renamed to match process() payload ---
-            "calib_progress": self.calib_progress,
-
             "landmarks": None,
             "image_points": None,
             "landmarks_valid": False,
             
+            # Geometry
+            "geometry_quality": 0.0,
+            "head_pose_valid": False,
+            # Smoothed Geometry
+            "ear": 0.0,
+            "mar": 0.0,
+            "yaw": 0.0,
+            "pitch": 0.0,
+            "roll": 0.0,
+            # Raw Geometry
+            "raw_ear": 0.0,
+            "raw_mar": 0.0,
+            "raw_yaw": 0.0,
+            "raw_pitch": 0.0,
+            "raw_roll": 0.0,
+            "gaze": "CENTER",
+            # Pose
+            "rvec": None,
+            "tvec": None,
+            
             "timestamp": timestamp,
-            "frame_number": self.frame_number,
+            "frame_number": getattr(self, "frame_number", 0),
             
             "events": [],
             
             # --- FIXED: Added missing debug dictionary ---
             "association_debug": {}
         }
-
 
     # ==========================================
     # MATH HELPERS
@@ -541,91 +568,6 @@ class OccupantManager:
         self.prev_geometry = geo.copy()
         return geo
 
-    # ==========================================
-    # CALIBRATION LAYER
-    # ==========================================
-    def _reset_calibration(self):
-        """Resets driver identity, baseline buffers, and sets safe default geometry."""
-        self.current_driver_id = None
-        self.calib_status = "WAITING" 
-        self.calib_progress = 0.0
-        self.events = []  # Added for event dispatching
-        
-        self.buffer = {
-            "ear": deque(maxlen=self.calib_frames_required),
-            "mar": deque(maxlen=self.calib_frames_required),
-            "yaw": deque(maxlen=self.calib_frames_required),
-            "pitch": deque(maxlen=self.calib_frames_required),
-            "roll": deque(maxlen=self.calib_frames_required)
-        }
-        
-        self.baselines = {"ear": 0.30, "mar": 0.05, "yaw": 0.0, "pitch": 0.0, "roll": 0.0}
-        
-        # Stable fallback dictionary for geometry (updated with raw_* and validity keys)
-        self.prev_geometry = {
-            "raw_ear": 0.30, "raw_mar": 0.05, "raw_yaw": 0.0, "raw_pitch": 0.0, "raw_roll": 0.0,
-            "ear": 0.30, "mar": 0.05, "yaw": 0.0, "pitch": 0.0, "roll": 0.0,
-            "rvec": None, "tvec": None,
-            "gaze": "CENTER", "quality": 0.0, "head_pose_valid": False
-        }
-
-    def _update_calibration(self, geo):
-        """Builds robust driver-specific baselines by rejecting poor geometry."""
-
-        print(
-            "Progress:", self.calib_progress,
-            "Quality:", geo["quality"],
-            "EAR:", geo["ear"],
-            "Yaw:", geo["yaw"],
-            "Pitch:", geo["pitch"],
-            "Status:", self.calib_status,
-        )
-        # 9. Protect against recalibration
-        if self.calib_status == "READY":
-            return
-            
-        self.calib_status = "CALIBRATING"
-        
-        # 1. Reject poor geometry quality
-        if geo.get("quality", 0.0) < conf.CALIBRATION_MIN_QUALITY or not geo.get("head_pose_valid", False) or geo.get("ear", 0.0) <= conf.CALIBRATION_MIN_EAR:
-            return
-            
-        # 2. Reject extreme head poses (preventing off-center baselines)
-        if abs(geo.get("yaw", 0.0)) > conf.CALIBRATION_MAX_YAW or abs(geo.get("pitch", 0.0)) > conf.CALIBRATION_MAX_PITCH:
-            return
-
-        # Append valid values
-        self.buffer["ear"].append(geo["ear"])
-        self.buffer["mar"].append(geo["mar"])
-        self.buffer["yaw"].append(geo["yaw"])
-        self.buffer["pitch"].append(geo["pitch"])
-        self.buffer["roll"].append(geo["roll"])
-        
-        # 10. Frame count & 3. Clamp calibration progress
-        self.calibration_frames_collected = len(self.buffer["ear"])
-        self.calib_progress = min(1.0, self.calibration_frames_collected / float(self.calib_frames_required))
-        
-        # 4. Require all buffers to have enough samples
-        if all(len(buf) >= self.calib_frames_required for buf in self.buffer.values()):
-            
-            # 5. Robust EAR baseline (80th percentile) & 6. Medians for the rest
-            self.baselines["ear"] = np.percentile(self.buffer["ear"], 80)
-            self.baselines["mar"] = np.median(self.buffer["mar"])
-            self.baselines["yaw"] = np.median(self.buffer["yaw"])
-            self.baselines["pitch"] = np.median(self.buffer["pitch"])
-            self.baselines["roll"] = np.median(self.buffer["roll"])
-            
-            self.calib_status = "READY"
-            self.calib_progress = 1.0
-            
-            # 7. Clear buffers after calibration to save memory
-            for buf in self.buffer.values():
-                buf.clear()
-                
-            # 8. Fire a calibration event
-            self.events.append("CALIBRATION_COMPLETE")
-
-
     def process(self, faces, driver_face, hands, phones, frame_shape, timestamp):
         """
         Main entry point for the OccupantManager. 
@@ -646,9 +588,6 @@ class OccupantManager:
             f for f in faces
             if self._get_id(f) != driver_id
         ]
-        if self.current_driver_id != driver_id:
-            self._reset_calibration()
-            self.current_driver_id = driver_id
 
         # Pre-extract driver metadata to avoid repeated lookups
         driver_bbox = driver_face.get("bbox", [0, 0, 0, 0])
@@ -675,18 +614,10 @@ class OccupantManager:
         # Geometry computation
         geo = self._compute_geometry(driver_face, frame_shape)
 
-        # Update Calibration with high-quality frames only
-        self._update_calibration(geo)
 
         # Hands-on-wheel evaluation
         wheel_state = self._check_hands_on_wheel(d_hands, frame_shape)
 
-        # Compute all deltas for the Behaviour Engine
-        delta_ear = geo["ear"] - self.baselines["ear"]
-        delta_mar = geo["mar"] - self.baselines["mar"]
-        delta_yaw = geo["yaw"] - self.baselines["yaw"]
-        delta_pitch = geo["pitch"] - self.baselines["pitch"]
-        delta_roll = geo["roll"] - self.baselines["roll"]
 
         # Clear events after capturing them for this frame's payload
         current_events = self.events.copy()
@@ -714,7 +645,6 @@ class OccupantManager:
             
             # Behaviour Engine Flags
             "driver_visible": True,
-            "is_calibrated": self.calib_status == "READY",
             "landmarks_valid": driver_face.get("landmarks_valid", False),
             "driver_phone": bool(d_phones),
             
@@ -746,20 +676,11 @@ class OccupantManager:
             "raw_roll": geo.get("raw_roll", 0.0),
             "gaze": geo.get("gaze", "CENTER"),
             
-            # Deltas
-            "delta_ear": delta_ear,
-            "delta_mar": delta_mar,
-            "delta_yaw": delta_yaw,
-            "delta_pitch": delta_pitch,
-            "delta_roll": delta_roll,
+            
             
             # Wheel State (hands_on_wheel, hands_inside_roi, driver_hands_detected)
             **wheel_state,
             
-            # Calibration state
-            "calib_status": self.calib_status,
-            "calib_progress": self.calib_progress,
-            "baselines": self.baselines.copy(),
             
             # Events & Debug
             "events": current_events,

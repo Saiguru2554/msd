@@ -1,22 +1,22 @@
 import time
-
 import config as conf
 
 
 class BehaviourEngine:
     def __init__(self):
-        # Configurable Thresholds
-        self.ear_drop_thresh = getattr(conf, "EAR_DROP_THRESH", -0.10)
-        self.mar_spike_thresh = getattr(conf, "MAR_SPIKE_THRESH", 0.30)
+        # Configurable Absolute Thresholds (No baselines used)
+        self.ear_thresh = getattr(conf, "EAR_THRESH", 0.20)
+        self.mar_thresh = getattr(conf, "MAR_THRESH", 0.50)
         self.yaw_thresh = getattr(conf, "YAW_THRESH", 25.0)
         self.pitch_thresh = getattr(conf, "PITCH_THRESH", 20.0)
+        self.min_geometry_quality = getattr(conf, "BEHAVIOUR_MIN_QUALITY", 0.6)
         
         # Temporal Windows (Frames)
         self.microsleep_frames = getattr(conf, "MICROSLEEP_FRAMES", 15)
-        self.yawn_frames_thresh = getattr(conf, "YAWN_FRAMES", 20)
-        self.distraction_frames = getattr(conf, "DISTRACTION_FRAMES", 60)
-        self.phone_frames = getattr(conf, "PHONE_FRAMES", 10)
-        self.hands_off_frames = getattr(conf, "HANDS_OFF_FRAMES", 15)
+        self.yawn_frames_thresh = getattr(conf, "YAWN_FRAMES", 15)
+        self.looking_away_frames_thresh = getattr(conf, "LOOKING_AWAY_FRAMES", 25)
+        self.phone_frames_thresh = getattr(conf, "PHONE_FRAMES", 10)
+        self.hands_off_frames_thresh = getattr(conf, "HANDS_OFF_FRAMES", 15)
         
         # Time-based configs
         self.long_blink_duration = getattr(conf, "LONG_BLINK_DURATION", 0.4) # seconds
@@ -29,20 +29,20 @@ class BehaviourEngine:
         """Full reset of states, counters, timers, and events."""
         self.counters = {
             "eye_closed_frames": 0,
+            "blink_count": 0,
             "yawn_frames": 0,
-            "head_turned_frames": 0,
-            "phone_held_frames": 0,
-            "hands_off_frames": 0,
-            "blink_count": 0
+            "looking_away_frames": 0,
+            "phone_frames": 0,
+            "hands_off_frames": 0
         }
         
         self.states = {
             "drowsy": False,
             "yawning": False,
-            "distracted": False,
+            "looking_away": False,
             "using_phone": False,
             "hands_off_wheel": False,
-            "is_blinking": False,
+            "blinking": False,
             "long_blink": False
         }
         
@@ -79,18 +79,17 @@ class BehaviourEngine:
                 del self.timers["state_start_times"][state_name]
             self.timers["state_durations"][state_name] = 0.0
 
-    def _evaluate_drowsiness_and_blinks(self, delta_ear, current_time):
+    def _detect_blinks(self, ear, current_time):
         self.states["long_blink"] = False
         
         # 1. Blink Detection
-        if delta_ear < self.ear_drop_thresh:
+        if ear < self.ear_thresh:
             self.counters["eye_closed_frames"] += 1
-            if not self.states["is_blinking"]:
-                self.states["is_blinking"] = True
+            if not self.states["blinking"]:
+                self.states["blinking"] = True
                 self.timers["blink_start"] = current_time
         else:
-            if self.states["is_blinking"]:
-                # Blink ended, calculate duration
+            if self.states["blinking"]:
                 duration = current_time - self.timers["blink_start"]
                 self.timers["last_blink_duration"] = duration
                 self.counters["blink_count"] += 1
@@ -98,32 +97,29 @@ class BehaviourEngine:
                 if duration >= self.long_blink_duration:
                     self.states["long_blink"] = True
                     self.events.append("LONG_BLINK_DETECTED")
+                else:
+                    self.events.append("BLINK")
                     
-                self.states["is_blinking"] = False
-                
-            # Decay counter smoothly
-            self.counters["eye_closed_frames"] = max(0, self.counters["eye_closed_frames"] - 2)
+                self.states["blinking"] = False
+            self.counters["eye_closed_frames"] = 0
             
         # 2. Microsleep / Drowsy FSM
-        was_drowsy = self.states["drowsy"]  # noqa: F841
-        
         if self.counters["eye_closed_frames"] >= self.microsleep_frames:
             self.states["drowsy"] = True
-        elif self.counters["eye_closed_frames"] == 0:
+        elif self.counters["eye_closed_frames"] <= 2 :
             self.states["drowsy"] = False
             
         self._update_state_duration("drowsy", self.states["drowsy"], current_time)
 
-    def _evaluate_yawn(self, delta_mar, current_time):
-        if delta_mar > self.mar_spike_thresh:
+    def _detect_yawning(self, mar, current_time):
+        if mar > self.mar_thresh:
             self.counters["yawn_frames"] += 1
             if self.counters["yawn_frames"] >= self.yawn_frames_thresh:
-                self.states["yawning"] = True
-                
-                # Fire event only if cooldown has passed
-                if self.cooldowns["yawn"] == 0:
-                    self.events.append("YAWN_DETECTED")
-                    self.cooldowns["yawn"] = self.max_cooldown
+                if not self.states["yawning"]:
+                    self.states["yawning"] = True
+                    if self.cooldowns["yawn"] == 0:
+                        self.events.append("YAWN_DETECTED")
+                        self.cooldowns["yawn"] = self.max_cooldown
         else:
             self.counters["yawn_frames"] = max(0, self.counters["yawn_frames"] - 2)
             if self.counters["yawn_frames"] == 0:
@@ -131,69 +127,84 @@ class BehaviourEngine:
                 
         self._update_state_duration("yawning", self.states["yawning"], current_time)
 
-    def _evaluate_distraction(self, delta_yaw, delta_pitch, gaze, current_time):
+    def _detect_distraction(self, yaw, pitch, gaze, current_time):
         is_looking_away = (
-            abs(delta_yaw) > self.yaw_thresh or 
-            abs(delta_pitch) > self.pitch_thresh or
+            abs(yaw) > self.yaw_thresh or 
             gaze != "CENTER"
         )
         
         if is_looking_away:
-            self.counters["head_turned_frames"] += 1
+            self.counters["looking_away_frames"] += 1
         else:
-            self.counters["head_turned_frames"] = max(0, self.counters["head_turned_frames"] - 3)
+            self.counters["looking_away_frames"] = max(0, self.counters["looking_away_frames"] - 3)
             
-        self.states["distracted"] = self.counters["head_turned_frames"] >= self.distraction_frames
-        self._update_state_duration("distracted", self.states["distracted"], current_time)
+        self.states["looking_away"] = self.counters["looking_away_frames"] >= self.looking_away_frames_thresh
+        self._update_state_duration("looking_away", self.states["looking_away"], current_time)
 
-    def _evaluate_phone_and_hands(self, phone_held, hands_on_wheel, current_time):
-        # Phone logic with smoothing
-        if phone_held:
-            self.counters["phone_held_frames"] += 1
+    def _detect_phone(self, driver_phone, current_time):
+        if driver_phone:
+            self.counters["phone_frames"] += 1
         else:
-            self.counters["phone_held_frames"] = max(0, self.counters["phone_held_frames"] - 1)
+            self.counters["phone_frames"] = max(0, self.counters["phone_frames"] - 1)
             
-        self.states["using_phone"] = self.counters["phone_held_frames"] >= self.phone_frames
+        self.states["using_phone"] = self.counters["phone_frames"] >= self.phone_frames_thresh
         self._update_state_duration("using_phone", self.states["using_phone"], current_time)
+
+    def _detect_hands(self, hands_on_wheel, current_time):
+        if self.states.get("using_phone", False):
+            self.counters["hands_off_frames"] = 0
+            self.states["hands_off_wheel"] = False
+            return
         
-        # Hands off wheel with smoothing
         if not hands_on_wheel:
             self.counters["hands_off_frames"] += 1
         else:
             self.counters["hands_off_frames"] = max(0, self.counters["hands_off_frames"] - 2)
             
-        self.states["hands_off_wheel"] = self.counters["hands_off_frames"] >= self.hands_off_frames
+        self.states["hands_off_wheel"] = self.counters["hands_off_frames"] >= self.hands_off_frames_thresh
+        
+        # We track duration and append events for analytics, but this doesn't become a master state.
         self._update_state_duration("hands_off_wheel", self.states["hands_off_wheel"], current_time)
 
     def _resolve_master_state(self):
-        """Determines priority, sets standard alerts, and generates human-readable reasoning."""
+        """Determines strict priority order and generates human-readable reasoning."""
         alert = "NORMAL"
-        primary = "NONE"
+        primary = "NORMAL"
         reason = "Driver attentive"
 
-        # Hierarchical Prioritization
-        if self.states["using_phone"]:
-            alert = "PHONE USAGE"
-            primary = "PHONE"
-            reason = f"Phone usage detected for {self.timers['state_durations'].get('using_phone', 0.0):.1f}s"
-        elif self.states["drowsy"]:
+        # Hierarchical Prioritization (NO_DRIVER is handled higher up in evaluate)
+        if self.states["drowsy"]:
             alert = "DROWSINESS"
             primary = "DROWSY"
             reason = f"Eyes continuously closed for {self.timers['state_durations'].get('drowsy', 0.0):.1f}s"
-        elif self.states["distracted"]:
-            alert = "LOOKING AWAY"
+        elif self.states["using_phone"]:
+            alert = "PHONE_USAGE"
+            primary = "PHONE"
+            reason = f"Phone usage detected for {self.timers['state_durations'].get('using_phone', 0.0):.1f}s"
+        elif self.states["looking_away"]:
+            alert = "LOOKING_AWAY"
             primary = "DISTRACTED"
-            reason = f"Gaze diverted for {self.timers['state_durations'].get('distracted', 0.0):.1f}s"
+            reason = f"Gaze diverted for {self.timers['state_durations'].get('looking_away', 0.0):.1f}s"
         elif self.states["yawning"]:
             alert = "YAWNING"
             primary = "YAWNING"
-            reason = "Yawn event in progress"
-        elif self.states["hands_off_wheel"]:
-            alert = "NOTICE"
-            primary = "HANDS_OFF"
-            reason = "Hands not detected on steering wheel"
+            reason = f"Yawning for {self.timers['state_durations'].get('yawning', 0.0):.1f}s"
             
         return alert, primary, reason
+
+    def _validate_inputs(self, occupant_state):
+        """Checks for valid driver and tracking quality before evaluation. Returns (is_valid, alert, primary, reason)"""
+        if not occupant_state.get("driver_visible"):
+            self.reset_fsm()
+            return False, "NO_DRIVER", "NONE", "Driver not found"
+            
+        if occupant_state.get("geometry_quality", 0.0) < self.min_geometry_quality:
+            return False, self.previous_alert, self.previous_alert, "Low geometry confidence"
+            
+        if not occupant_state.get("landmarks_valid", True):
+            return False, self.previous_alert, self.previous_alert, "Landmark tracking interrupted"
+            
+        return True, None, None, None
 
     def evaluate(self, occupant_state):
         self.events.clear() # Clear events from previous frame
@@ -201,35 +212,25 @@ class BehaviourEngine:
         
         current_time = occupant_state.get("timestamp", time.time())
         
-        # 1. Handle Invalid/Missing States safely
-        if not occupant_state.get("driver_visible"):
-            self.reset_fsm()
-            return self._build_return_payload("NO_DRIVER", "NONE", "Driver not found", occupant_state)
-            
-        if not occupant_state.get("is_calibrated"):
-            status = occupant_state.get("calib_status", "WAITING")
-            pct = occupant_state.get("calibration_progress", 0.0) * 100
-            reason = f"Calibrating baselines: {pct:.0f}%"
-            return self._build_return_payload(status, "CALIBRATING", reason, occupant_state)
-            
-        if not occupant_state.get("landmarks_valid"):
-            # Hold previous state smoothly instead of instantly dropping
-            return self._build_return_payload(self.previous_alert, "TRACKING_LOST", "Landmark tracking interrupted", occupant_state)
+        # 1. Validate Inputs
+        is_valid, alert_level, primary_state, reason = self._validate_inputs(occupant_state)
+        if not is_valid:
+            return self._build_return_payload(alert_level, primary_state, reason, occupant_state)
 
-        # 2. Evaluate FSMs
-        self._evaluate_drowsiness_and_blinks(occupant_state.get("delta_ear", 0.0), current_time)
-        self._evaluate_yawn(occupant_state.get("delta_mar", 0.0), current_time)
-        self._evaluate_distraction(
-            occupant_state.get("delta_yaw", 0.0), 
-            occupant_state.get("delta_pitch", 0.0), 
-            occupant_state.get("gaze", "CENTER"), 
-            current_time
-        )
-        self._evaluate_phone_and_hands(
-            occupant_state.get("driver_phone", False), 
-            occupant_state.get("hands_on_wheel", True), 
-            current_time
-        )
+        # 2. Evaluate FSMs (Consuming clean keys with no spaces)
+        self._detect_blinks(occupant_state.get("ear", 0.0), current_time)
+        self._detect_yawning(occupant_state.get("mar", 0.0), current_time)
+        
+        if occupant_state.get("head_pose_valid", False):
+            self._detect_distraction(
+                occupant_state.get("yaw", 0.0), 
+                occupant_state.get("pitch", 0.0), 
+                occupant_state.get("gaze", "CENTER"), 
+                current_time
+            )
+            
+        self._detect_phone(occupant_state.get("driver_phone", False), current_time)
+        self._detect_hands(occupant_state.get("hands_on_wheel", True), current_time)
         
         # 3. Resolve Final State Priority
         alert_level, primary_state, reason = self._resolve_master_state()
@@ -242,7 +243,7 @@ class BehaviourEngine:
         return self._build_return_payload(alert_level, primary_state, reason, occupant_state)
 
     def _build_return_payload(self, alert_level, primary_state, reason, occupant_state):
-        """Constructs the rich, scaled dictionary exactly as requested by upstream dashboard."""
+        """Constructs the dictionary exactly as requested by the upstream dashboard."""
         return {
             "alert_level": alert_level,
             "previous_alert": self.previous_alert,
@@ -257,24 +258,21 @@ class BehaviourEngine:
             # Forwarded Telemetry (Aggregated for Dashboard and Analytics)
             "metrics": {
                 "raw_ear": occupant_state.get("raw_ear", 0.0),
-                "delta_ear": occupant_state.get("delta_ear", 0.0),
+                "ear": occupant_state.get("ear", 0.0),
                 "raw_mar": occupant_state.get("raw_mar", 0.0),
-                "delta_mar": occupant_state.get("delta_mar", 0.0),
+                "mar": occupant_state.get("mar", 0.0),
                 "yaw": occupant_state.get("yaw", 0.0),
                 "pitch": occupant_state.get("pitch", 0.0),
                 "roll": occupant_state.get("roll", 0.0),
                 "gaze": occupant_state.get("gaze", "CENTER"),
                 "geometry_quality": occupant_state.get("geometry_quality", 0.0),
                 "driver_confidence": occupant_state.get("driver_confidence", 0.0),
-                "calibration_progress": occupant_state.get("calibration_progress", 0.0),
-                "calib_status": occupant_state.get("calib_status", "WAITING"),
-                
                 # Environmental context
                 "occupant_count": occupant_state.get("occupant_count", 0),
                 "hand_count": occupant_state.get("hand_count", 0),
                 "phone_count": occupant_state.get("phone_count", 0),
                 "driver_hands_detected": len(occupant_state.get("driver_hands", [])),
-                "passenger_hands_detected": len(occupant_state.get("passenger_hands", {})),
+                "passenger_hands_detected": len(occupant_state.get("passenger_hands", [])),
                 "timestamp": occupant_state.get("timestamp", time.time())
             }
         }
