@@ -40,9 +40,7 @@ class Dashboard:
             behaviour_state = {}
 
         alert_level = behaviour_state.get("alert_level", "NORMAL")
-        states = behaviour_state.get("states", {})
         counters = behaviour_state.get("counters", {})
-        events = behaviour_state.get("events", [])
 
         # 1. Draw Driver & Passenger Bounding Boxes
         driver = occupant_state.get("driver")
@@ -98,7 +96,7 @@ class Dashboard:
 
         start_y = 85
         for line in hud_lines:
-            cv2.putText(frame, line, (20, start_y), self.font, 0.55, (255, 255, 255), 2)
+            cv2.putText(frame, line, (20, start_y), self.font, 0.55, (0, 255, 0), 2)
             start_y += 22
 
         # 5. Performance overlay (top-right) - this data was already being

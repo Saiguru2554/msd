@@ -92,7 +92,7 @@ HEADPOSE_SMOOTHING_ALPHA = 0.30
 # ==========================================================
 # BEHAVIOUR ENGINE
 # ==========================================================
-EAR_DROP_THRESH = -0.10
+EAR_THRESH = 0.22
 MAR_SPIKE_THRESH = 0.30
 YAW_THRESH = 25.0
 PITCH_THRESH = 20.0
@@ -164,11 +164,6 @@ STATUS_FONT = cv2.FONT_HERSHEY_DUPLEX
 FONT_SCALE = 0.60
 STATUS_SCALE = 0.80
 THICKNESS = 2
-
-CALIBRATION_MIN_QUALITY = 0.6
-CALIBRATION_MAX_YAW = 20.0
-CALIBRATION_MAX_PITCH = 15.0
-CALIBRATION_MIN_EAR = 0.15
 
 # ==========================================================
 # COLORS (BGR)

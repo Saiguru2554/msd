@@ -1,6 +1,5 @@
 import math
 import time
-from collections import deque
 
 import config as conf
 import cv2
@@ -534,8 +533,8 @@ class OccupantManager:
             pitch = raw_pitch
             roll = raw_roll
         else:
-            ear = a * raw_ear + (1.0 - a) * self.prev_geometry["ear"]
-            mar = a * raw_mar + (1.0 - a) * self.prev_geometry["mar"]
+            ear = raw_ear
+            mar = raw_mar
             yaw = a * raw_yaw + (1.0 - a) * self.prev_geometry["yaw"]
             pitch = a * raw_pitch + (1.0 - a) * self.prev_geometry["pitch"]
             roll = a * raw_roll + (1.0 - a) * self.prev_geometry["roll"]

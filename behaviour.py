@@ -1,16 +1,18 @@
 import time
+
 import config as conf
 
 
 class BehaviourEngine:
     def __init__(self):
         # Configurable Absolute Thresholds (No baselines used)
-        self.ear_thresh = getattr(conf, "EAR_THRESH", 0.20)
+        self.ear_thresh = getattr(conf, "EAR_THRESH", 0.22)
         self.mar_thresh = getattr(conf, "MAR_THRESH", 0.50)
         self.yaw_thresh = getattr(conf, "YAW_THRESH", 25.0)
         self.pitch_thresh = getattr(conf, "PITCH_THRESH", 20.0)
         self.min_geometry_quality = getattr(conf, "BEHAVIOUR_MIN_QUALITY", 0.6)
-        
+        self.ear_thresh=conf.EAR_THRESH
+        self.max_open_ear= 0.0
         # Temporal Windows (Frames)
         self.microsleep_frames = getattr(conf, "MICROSLEEP_FRAMES", 15)
         self.yawn_frames_thresh = getattr(conf, "YAWN_FRAMES", 15)
@@ -83,7 +85,7 @@ class BehaviourEngine:
         self.states["long_blink"] = False
         
         # 1. Blink Detection
-        if ear < self.ear_thresh:
+        if ear > 0 and ear < self.ear_thresh:
             self.counters["eye_closed_frames"] += 1
             if not self.states["blinking"]:
                 self.states["blinking"] = True
@@ -91,8 +93,9 @@ class BehaviourEngine:
         else:
             if self.states["blinking"]:
                 duration = current_time - self.timers["blink_start"]
-                self.timers["last_blink_duration"] = duration
-                self.counters["blink_count"] += 1
+                if duration >= 0.05:
+                    self.counters["blink_count"] += 1
+
                 
                 if duration >= self.long_blink_duration:
                     self.states["long_blink"] = True
@@ -114,7 +117,7 @@ class BehaviourEngine:
     def _detect_yawning(self, mar, current_time):
         if mar > self.mar_thresh:
             self.counters["yawn_frames"] += 1
-            if self.counters["yawn_frames"] >= self.yawn_frames_thresh:
+            if self.counters["yawn_frames"] >= self.yawn_frames_thresh:  # noqa: SIM102
                 if not self.states["yawning"]:
                     self.states["yawning"] = True
                     if self.cooldowns["yawn"] == 0:
@@ -130,7 +133,7 @@ class BehaviourEngine:
     def _detect_distraction(self, yaw, pitch, gaze, current_time):
         is_looking_away = (
             abs(yaw) > self.yaw_thresh or 
-            gaze != "CENTER"
+            gaze in ("LEFT", "RIGHT", "UP", "DOWN")
         )
         
         if is_looking_away:
@@ -154,6 +157,7 @@ class BehaviourEngine:
         if self.states.get("using_phone", False):
             self.counters["hands_off_frames"] = 0
             self.states["hands_off_wheel"] = False
+            self._update_state_duration("hands_off_wheel", False, current_time)
             return
         
         if not hands_on_wheel:
