@@ -1,5 +1,3 @@
-import csv
-import os
 import time
 import traceback
 
@@ -47,20 +45,8 @@ def main():
     frame_count = 0
     fps_start_time = time.perf_counter()
     current_fps = 0.0
-    
-    # UI Toggles
-    show_debug = True
 
-    # --- 3. CSV Logger Setup ---
-    os.makedirs("logs", exist_ok=True)
-    log_file = open(f"logs/telemetry_{int(time.time())}.csv", mode="w", newline="")
-    csv_writer = csv.writer(log_file)
-    csv_writer.writerow([
-        "Frame", "FPS", "Driver_ID", "State", "EAR", "MAR", "Yaw", 
-        "Blinks", "Total_MS"
-    ])
-
-    print("Pipeline initialized. Press 'q' to quit, '1' to toggle debug view.")
+    print("Pipeline initialized. Press 'q' to quit")
 
     while True:
         frame_start_t = time.perf_counter()
@@ -98,7 +84,7 @@ def main():
             tracker_ms = (time.perf_counter() - t0) * 1000
         except Exception as e:
             print(f"[ERROR] Tracker failed: {e}")
-            tracked_faces = {}
+            tracked_faces = []
 
         # --- Stage 3: Driver Selection ---
         try:
@@ -109,7 +95,6 @@ def main():
         except Exception as e:
             print(f"[ERROR] Driver Selection failed: {e}")
             driver_face = None
-            driver_id = None
 
         # --- Stage 4: Peripherals (Landmarks, Hands, Phones) ---
         try:
@@ -164,7 +149,7 @@ def main():
             occupant_ms = (time.perf_counter() - t0) * 1000
         except Exception as e:
             print(f"[ERROR] Occupant Manager failed: {e}")
-            occupant_state = {}
+            occupant_state = occupant_manager._get_default_state(tracked_faces, hands, phones, time.time())
 
         # --- Stage 6: Behaviour Engine ---
         try:
@@ -207,21 +192,9 @@ def main():
             "logic_ms": logic_ms,
             "dashboard_ms": dashboard_ms,
             "blink_count": blink_count,
-            "show_debug": show_debug
         }
 
-        # Write offline telemetry
-        csv_writer.writerow([
-            frame_count, 
-            round(current_fps, 1),
-            driver_id, 
-            behaviour_state.get("alert_level", "UNKNOWN"),
-            round(occupant_state.get("raw_ear", 0.0), 3),
-            round(occupant_state.get("raw_mar", 0.0), 3),
-            round(occupant_state.get("yaw", 0.0), 1),
-            blink_count,
-            round(total_ms, 1)
-        ])
+
 
         # --- Stage 8: Dashboard Render ---
         try:
@@ -245,12 +218,10 @@ def main():
         key = cv2.waitKey(1) & 0xFF
         if key == ord('q'):
             break
-        elif key == ord('1'):
-            show_debug = not show_debug
 
+        
     # --- Cleanup ---
     camera.release()
-    log_file.close()
     cv2.destroyAllWindows()
     
     # Safely close AI models

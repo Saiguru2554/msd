@@ -60,10 +60,11 @@ KNOWN_FACE_WIDTH_CM = 14.0
 
 # ==========================================================
 # DRIVER SELECTION
-# ==========================================================
+# =========================================================
 DRIVER_REGION_X_RATIO = 0.25
 DRIVER_REGION_Y_RATIO = 0.45
 DRIVER_SWITCH_THRESHOLD = 0.10
+DRIVER_MAX_MISSING_FRAMES = 10
 
 # ==========================================================
 # MEDIAPIPE FACE LANDMARKER
@@ -75,7 +76,6 @@ FACE_CROP_PADDING = 1.25
 # ==========================================================
 # OCCUPANT MANAGER
 # ==========================================================
-CALIBRATION_FRAMES = 30
 MIN_CONFIDENCE = 0.40
 STEERING_WHEEL_ROI = (
     0.00,
@@ -111,13 +111,13 @@ BEHAVIOUR_MIN_QUALITY = 0.6
 # A cabin realistically holds at most ~4 occupants x 2 hands. Capping this
 # (was hardcoded to 20) cuts wasted compute and reduces low-quality/ghost
 # hand detections in a cluttered scene.
-MAX_HANDS = 8
+MAX_HANDS = 4
 HAND_DETECTION_CONFIDENCE = 0.50
 HAND_PRESENCE_CONFIDENCE = 0.50
 HAND_TRACKING_CONFIDENCE = 0.50
 # Run the hand model every Nth frame (1 = every frame). Hands move fast, so
 # this defaults to 1; raise it only if you need more headroom on weak hardware.
-HAND_DETECT_EVERY_N_FRAMES = 1
+HAND_DETECT_EVERY_N_FRAMES = 5
 
 # ==========================================================
 # PHONE DETECTOR
@@ -127,7 +127,7 @@ PHONE_ASSOCIATION_DISTANCE = 100
 # YOLO is the single most expensive stage in the pipeline. Phone/no-phone
 # state doesn't change frame-to-frame as fast as eyes or head pose, so we
 # reuse the last result between detections instead of running every frame.
-PHONE_DETECT_EVERY_N_FRAMES = 2
+PHONE_DETECT_EVERY_N_FRAMES = 5
 
 # ==========================================================
 # HAND ASSOCIATION
@@ -152,7 +152,7 @@ THEME = "DARK"
 # ==========================================================
 # LOGGING
 # ==========================================================
-SAVE_CSV = True
+SAVE_CSV = False
 SAVE_VIDEO = False
 SAVE_SCREENSHOTS = False
 

@@ -19,7 +19,6 @@ MODEL_POINTS = np.array([
 class OccupantManager:
     def __init__(self):
         # Strict Config Mapping (No getattr silent fallbacks)
-        self.calib_frames_required = conf.CALIBRATION_FRAMES
         self.min_confidence = conf.MIN_CONFIDENCE
         self.hand_face_ratio = conf.HAND_FACE_DISTANCE_RATIO
         self.phone_hand_ratio = conf.PHONE_HAND_DISTANCE_RATIO
@@ -60,14 +59,11 @@ class OccupantManager:
         
 
 
-    def _get_default_state(self, faces, hands, phones):
+    def _get_default_state(self, faces, hands, phones,timestamp):
         """Returns a populated but zeroed/safe state if no driver exists."""
-        timestamp = (
-            faces[0].get("timestamp", time.time())
-            if faces and len(faces) > 0
-            else time.time()
-        )
+
         return {
+            "timestamp": timestamp,
             "driver": None,
             "driver_id": None,
             "driver_visible": False,
@@ -490,11 +486,23 @@ class OccupantManager:
         Computes smoothed geometry for the current driver.
         """
         if not driver_face.get("landmarks_valid", False):
-            geo = self.prev_geometry.copy()
-            geo["quality"] = 0.0
-            geo["head_pose_valid"] = False
-            geo["gaze"] = "CENTER"
-            return geo
+            return {
+                "raw_ear": 0.0,
+                "raw_mar": 0.0,
+                "raw_yaw": 0.0,
+                "raw_pitch": 0.0,
+                "raw_roll": 0.0,
+                "ear": 0.0,
+                "mar": 0.0,
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "roll": 0.0,
+                "gaze": "UNKNOWN",
+                "quality": 0.0,
+                "head_pose_valid": False,
+                "rvec": None,
+                "tvec": None,
+        }
 
         raw_ear = self._calculate_ear(driver_face.get("left_eye"), driver_face.get("right_eye"))
         raw_mar = self._calculate_mar(driver_face.get("mouth"))
@@ -502,11 +510,11 @@ class OccupantManager:
         pose = self._estimate_head_pose(driver_face.get("image_points"), frame_shape)
 
         if pose is None:
-            raw_yaw = self.prev_geometry["yaw"]
-            raw_pitch = self.prev_geometry["pitch"]
-            raw_roll = self.prev_geometry["roll"]
-            rvec = self.prev_geometry["rvec"]
-            tvec = self.prev_geometry["tvec"]
+            raw_yaw = 0.0
+            raw_pitch = 0.0
+            raw_roll = 0.0
+            rvec = None
+            tvec = None
             head_pose_valid = False
         else:
             raw_yaw = pose["yaw"]
@@ -574,12 +582,14 @@ class OccupantManager:
         for downstream modules (Behaviour Engine, Dashboard, CSV Logger).
         """
         self.frame_number += 1
-        
+        faces = faces or []
+        hands = hands or []
+        phones = phones or []
         # Driver selection 
     
         if driver_face is None:
             # Fallback must also populate the rich default state
-            return self._get_default_state(faces, hands, phones)
+            return self._get_default_state(faces, hands, phones, timestamp)
 
         # Standardized ID retrieval & Calibration check
         driver_id = self._get_id(driver_face)
@@ -643,7 +653,7 @@ class OccupantManager:
             "phone_count": len(phones),
             
             # Behaviour Engine Flags
-            "driver_visible": True,
+            "driver_visible": driver_face.get("active", True) ,
             "landmarks_valid": driver_face.get("landmarks_valid", False),
             "driver_phone": bool(d_phones),
             
@@ -673,7 +683,7 @@ class OccupantManager:
             "raw_yaw": geo.get("raw_yaw", 0.0),
             "raw_pitch": geo.get("raw_pitch", 0.0),
             "raw_roll": geo.get("raw_roll", 0.0),
-            "gaze": geo.get("gaze", "CENTER"),
+            "gaze": geo.get("gaze", "UNKNOWN"),
             
             
             

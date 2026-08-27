@@ -13,6 +13,10 @@ class DriverSelector:
         
         # Professional hysteresis: New face must beat old face by this margin to trigger a switch
         self.switch_threshold = getattr(conf, "DRIVER_SWITCH_THRESHOLD", 0.1)
+        self.driver_missing_frames = 0
+        self.driver_max_missing_frames = getattr(
+            conf, "DRIVER_MAX_MISSING_FRAMES", 10
+        )
         
         # Edge margin for visibility scoring (pixels)
         self.edge_margin = 15
@@ -23,14 +27,25 @@ class DriverSelector:
         tracking history, and detection confidence. ZERO downstream dependencies.
         """
         if not tracked_faces:
+            self.driver_missing_frames += 1
+
+            if self.driver_missing_frames <= self.driver_max_missing_frames:
+                return None, []
+
             self.last_driver_id = None
+            self.driver_missing_frames = 0
             return None, []
-            
         # Handle dict or list input safely
         faces_list = tracked_faces.values() if isinstance(tracked_faces, dict) else tracked_faces
         if not faces_list:
+            self.driver_missing_frames += 1
+
+            if self.driver_missing_frames <= self.driver_max_missing_frames:
+                return None, []
             self.last_driver_id = None
+            self.driver_missing_frames = 0
             return None, []
+        self.driver_missing_frames = 0  
             
         # Dynamically find the maximum face area in the current frame for relative scaling
         max_area = max([(f.get("area") or ((f["bbox"][2] - f["bbox"][0]) * (f["bbox"][3] - f["bbox"][1]))) for f in faces_list])
@@ -102,7 +117,8 @@ class DriverSelector:
                 best_face = current_driver_face  # Reject the switch; maintain stability
 
         # --- Finalize Selection ---
-        self.last_driver_id = best_face.get("track_id", best_face.get("id")) if best_face else None
+        if best_face is not None:
+            self.last_driver_id = best_face.get("track_id", best_face.get("id"))
         
         if best_face:
             # Expose the final confidence globally for the Dashboard
@@ -110,7 +126,11 @@ class DriverSelector:
             # Distance is pre-calculated by the Tracker/SCRFD, but we ensure it exists
             if "distance" not in best_face:
                 best_face["distance"] = -1.0 # Fallback if upstream failed to attach distance
-        
-        passengers = [f for f in faces_list if f != best_face]
+        driver_id = (
+            best_face.get("track_id", best_face.get("id"))
+            if best_face
+            else None
+        )
+        passengers = [f for f in faces_list if f.get("track_id", f.get("id")) != driver_id]
         
         return best_face, passengers

@@ -1,6 +1,7 @@
 import config as conf
 from ultralytics import YOLO
 
+
 class PhoneDetector:
     # COCO dataset class ID for 'cell phone'
     PHONE_CLASS_ID = 67
@@ -27,6 +28,7 @@ class PhoneDetector:
         results = self.model(
             frame,
             conf=self.conf_thresh,
+            imgsz=640,
             verbose=False
         )
 
